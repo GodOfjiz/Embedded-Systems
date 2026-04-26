@@ -83,113 +83,6 @@ def extract_document_from_image(input_image, output_path=None):
     cv2.imwrite(output_path, extracted)
     return output_path
 
-def straighten_to_portrait(image, output_path=None):
-    """
-    Deskew and orient image to portrait using the largest contour.
-    - image: BGR numpy array
-    - output_path: if given, saves result and returns the path; otherwise returns the BGR image
-    Returns: saved path or BGR numpy array, or None on failure.
-    """
-    img = image.copy()
-    h, w = img.shape[:2]
-
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    edged = cv2.Canny(blurred, 50, 150)
-    contours, _ = cv2.findContours(edged, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        return None
-
-
-    c = max(contours, key=cv2.contourArea)
-    if cv2.contourArea(c) < 1000:
-        return None
-
-    rect = cv2.minAreaRect(c)
-    box = cv2.boxPoints(rect)
-    box = np.array(box, dtype=np.float32)
-
-    rect_w, rect_h = rect[1][0], rect[1][1]
-    angle = rect[2]
-    if rect_w < rect_h:
-        rotate_angle = angle
-    else:
-        rotate_angle = angle + 90.0
-
-    center = (w / 2.0, h / 2.0)
-    M = cv2.getRotationMatrix2D(center, rotate_angle, 1.0)
-    rotated = cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-
-    # transform box points and crop tight bounding box
-    box_t = cv2.transform(np.array([box]), M)[0]
-    x, y, ww, hh = cv2.boundingRect(box_t.astype(np.int32))
-    x = max(0, x); y = max(0, y)
-    ww = min(ww, rotated.shape[1] - x); hh = min(hh, rotated.shape[0] - y)
-    if ww <= 0 or hh <= 0:
-        cropped = rotated
-    else:
-        cropped = rotated[y:y+hh, x:x+ww]
-
-    # ensure portrait orientation
-    if cropped.shape[0] < cropped.shape[1]:
-        cropped = cv2.rotate(cropped, cv2.ROTATE_90_CLOCKWISE)
-
-    if output_path:
-        cv2.imwrite(output_path, cropped)
-        return output_path
-    return cropped
-
-def rotate_to_portrait(image, output_path=None):
-    """
-    Rotate image to correct skew so the document's long side is vertical.
-    - image: BGR numpy array
-    - output_path: optional path to save result
-    Returns: rotated BGR image (or saved path if output_path provided)
-    """
-    img = image.copy()
-    h, w = img.shape[:2]
-
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    edged = cv2.Canny(blurred, 50, 150)
-    contours, _ = cv2.findContours(edged, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        if output_path:
-            cv2.imwrite(output_path, img)
-            return output_path
-        return img
-
-    c = max(contours, key=cv2.contourArea)
-    if cv2.contourArea(c) < 1000:
-        if output_path:
-            cv2.imwrite(output_path, img)
-            return output_path
-        return img
-
-    rect = cv2.minAreaRect(c)
-    rect_w, rect_h = rect[1][0], rect[1][1]
-    angle = rect[2]
-    if rect_w >= rect_h:
-        angle = angle + 90.0
-
-    theta = np.deg2rad(angle)
-    cos = abs(np.cos(theta))
-    sin = abs(np.sin(theta))
-    new_w = int(h * sin + w * cos)
-    new_h = int(h * cos + w * sin)
-
-    center = (w / 2.0, h / 2.0)
-    M = cv2.getRotationMatrix2D(center, angle, 1.0)
-    M[0, 2] += (new_w - w) / 2.0
-    M[1, 2] += (new_h - h) / 2.0
-
-    rotated = cv2.warpAffine(img, M, (new_w, new_h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-
-    if output_path:
-        cv2.imwrite(output_path, rotated)
-        return output_path
-    return rotated
-
 def rotate_if_landscape(image, output_path=None):
     """
     If image is landscape (width > height) rotate 90° clockwise to make portrait.
@@ -228,6 +121,11 @@ def save_image_to_file(image, output_pdf_path):
     pil_img.save(output_pdf_path, "PDF", resolution=100.0)
     return output_pdf_path
 
+def sharpen_image(img, amount=0.7, sigma=1.5):
+    # Unsharp mask: sharpened = img*(1+amount) + blurred*(-amount)
+    blurred = cv2.GaussianBlur(img, (0, 0), sigmaX=sigma)
+    sharpened = cv2.addWeighted(img, 1.0 + amount, blurred, -amount, 0)
+    return sharpened
 
 def send_email_with_attachment(file_path, recipient_email,
                                sender_email="sjasminder94@gmail.com", sender_password="fsrptapvwnnlaups",
@@ -248,6 +146,28 @@ def send_email_with_attachment(file_path, recipient_email,
         smtp.login(sender_email, sender_password)
         smtp.send_message(msg)
 
+    try:
+        base, ext = os.path.splitext(file_path)
+        ext = ext.lower()
+
+        if os.path.exists(file_path):
+            os.remove(file_path)
+
+        image_exts = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp")
+        pdf_exts = (".pdf",)
+
+        if ext in pdf_exts:
+            for ie in image_exts:
+                img_path = base + ie
+                if os.path.exists(img_path):
+                    os.remove(img_path)
+        elif ext in image_exts:
+            pdf_path = base + ".pdf"
+            if os.path.exists(pdf_path):
+                os.remove(pdf_path)
+    except Exception:
+        pass
+
 # ---------- Main scanner with live window ----------
 def scan_document_live():
     picam2 = Picamera2()
@@ -266,10 +186,10 @@ def scan_document_live():
     prev_corners = None
     stable_counter = 0
     REQUIRED_STABLE = 3      # frames
-    MOVEMENT_THRESHOLD = 8.0  # pixels
+    MOVEMENT_THRESHOLD = 75 # pixels
     captured = False
 
-    while not captured:
+    while True:
         frame = picam2.capture_array()
         frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
         display = frame.copy()
@@ -277,8 +197,7 @@ def scan_document_live():
         corners = find_document_contour(frame)
 
         if corners is not None:
-            # Draw border
-            cv2.drawContours(display, [corners.astype(int)], -1, (128,128,128), 2)
+            cv2.drawContours(display, [corners.astype(int)], -1, (0, 255, 0), 2)
             cv2.putText(display, "Document Detected", (10,30),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0,255,0), 2)
 
@@ -293,13 +212,11 @@ def scan_document_live():
 
             prev_corners = corners.copy()
 
-            # Show stability count
             cv2.putText(display, f"Stable: {stable_counter}/{REQUIRED_STABLE}", (10,60),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255,255,0), 1)
 
-            if stable_counter >= REQUIRED_STABLE and not captured:
+            if stable_counter >= REQUIRED_STABLE:
                 print("Document stable. Capturing high-res scan...")
-                # Capture high-res image
                 picam2.stop()
                 high_res_config = picam2.create_still_configuration(main={"size": (3280,2464)})
                 picam2.configure(high_res_config)
@@ -316,16 +233,37 @@ def scan_document_live():
                 scale_y = hh / h
                 scaled_corners = corners * [scale_x, scale_y]
 
-                # Try helper first, fall back to manual transform if detection fails
                 timestamp = int(time.time())
-                out_name = f"extracted_{timestamp}.jpg"
+                out_name = f"extracted_{timestamp}.png"
                 saved = extract_document_from_image(high_res, out_name)
                 if saved:
                     straightened = rotate_if_landscape(cv2.imread(saved))
-                    cv2.imwrite(saved, straightened)
+                    sharpened = sharpen_image(straightened, amount=0.7, sigma=1.5)
+                    cv2.imwrite(saved, sharpened)
                     pdf_path = saved.rsplit('.', 1)[0] + '.pdf'
-                    save_image_to_file(straightened, pdf_path)
-                    print(f"Saved PDF: {pdf_path}")
+                    save_image_to_file(sharpened, pdf_path)
+                else:
+                    # fallback transform using scaled_corners
+                    extracted = four_point_transform(high_res, scaled_corners)
+                    cv2.imwrite(out_name, extracted)
+                    saved = out_name
+                    straightened = rotate_if_landscape(cv2.imread(saved))
+                    sharpened = sharpen_image(straightened, amount=0.7, sigma=1.5)  
+                    pdf_path = saved.rsplit('.', 1)[0] + '.pdf'
+                    save_image_to_file(sharpened, pdf_path)
+
+                # Show preview and ask user to confirm
+                cv2.namedWindow("Preview", cv2.WINDOW_NORMAL)
+                cv2.imshow("Preview", straightened)
+                cv2.waitKey(1)  # ensure window renders
+
+                while True:
+                    choice = input("Accept scan? (y = accept / n = rescan / q = quit): ").strip().lower()
+                    if choice in ("y", "n", "q"):
+                        break
+                cv2.destroyWindow("Preview")
+
+                if choice == "y":
                     recipient = input("Recipient email (leave blank to skip): ").strip()
                     if recipient:
                         try:
@@ -333,13 +271,26 @@ def scan_document_live():
                             print("Email sent successfully.")
                         except Exception as e:
                             print(f"Failed to send email: {e}")
-                else:
-                    extracted = four_point_transform(high_res, scaled_corners)
-                    cv2.imwrite(out_name, extracted)
-                    print(f"Extracted (fallback) saved as {out_name}")
-
-                captured = True
-                break
+                    captured = True
+                    break
+                elif choice == "q":
+                    print("Quit by user.")
+                    break
+                else:  # rescan: remove temp files and restart preview mode
+                    try:
+                        if os.path.exists(saved):
+                            os.remove(saved)
+                        if os.path.exists(pdf_path):
+                            os.remove(pdf_path)
+                    except Exception:
+                        pass
+                    # Restore preview configuration and continue scanning
+                    picam2.configure(config)
+                    picam2.start()
+                    time.sleep(1)
+                    prev_corners = None
+                    stable_counter = 0
+                    continue
         else:
             prev_corners = None
             stable_counter = 0
@@ -352,7 +303,10 @@ def scan_document_live():
             break
 
     cv2.destroyAllWindows()
-    picam2.stop()
+    try:
+        picam2.stop()
+    except Exception:
+        pass
     print("Scanner finished.")
 
 if __name__ == "__main__":
