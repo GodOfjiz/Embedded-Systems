@@ -185,8 +185,8 @@ def scan_document_live():
 
     prev_corners = None
     stable_counter = 0
-    REQUIRED_STABLE = 3      # frames
-    MOVEMENT_THRESHOLD = 75 # pixels
+    REQUIRED_STABLE = 4      # frames
+    MOVEMENT_THRESHOLD = 25 # pixels
     captured = False
 
     while True:
@@ -248,21 +248,30 @@ def scan_document_live():
                     cv2.imwrite(out_name, extracted)
                     saved = out_name
                     straightened = rotate_if_landscape(cv2.imread(saved))
-                    sharpened = sharpen_image(straightened, amount=0.7, sigma=1.5)  
+                    sharpened = sharpen_image(straightened, amount=0.7, sigma=1.5)
                     pdf_path = saved.rsplit('.', 1)[0] + '.pdf'
                     save_image_to_file(sharpened, pdf_path)
 
+                cv2.namedWindow("Preview")
+                print("Accept scan? (y = accept / n = rescan / q = quit) ", end="", flush=True)
                 # Show preview and ask user to confirm
-                cv2.namedWindow("Preview", cv2.WINDOW_NORMAL)
-                cv2.imshow("Preview", straightened)
-                cv2.waitKey(1)  # ensure window renders
-
                 while True:
-                    choice = input("Accept scan? (y = accept / n = rescan / q = quit): ").strip().lower()
-                    if choice in ("y", "n", "q"):
+                    preview = straightened.copy()
+                    cv2.imshow("Preview", preview)
+                    key = cv2.waitKey(0) & 0xFF
+                    if key == ord('y'):
+                        choice = "y"
+                        print("y")
+                        break
+                    elif key == ord('n'):
+                        choice = "n"
+                        print("n")
+                        break
+                    elif key == ord('q'):
+                        choice = "q"
+                        print("q")
                         break
                 cv2.destroyWindow("Preview")
-
                 if choice == "y":
                     recipient = input("Recipient email (leave blank to skip): ").strip()
                     if recipient:
